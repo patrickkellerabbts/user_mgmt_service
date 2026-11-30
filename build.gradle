@@ -39,3 +39,10 @@ dependencies {
 tasks.named('test') {
     useJUnitPlatform()
 }
+
+// Lädt alle Dependencies (inkl. JARs) herunter – für den gecachten Docker-Layer
+tasks.register('downloadDependencies') {
+    doLast {
+        configurations.findAll { it.canBeResolved }.each { it.files }
+    }
+}
