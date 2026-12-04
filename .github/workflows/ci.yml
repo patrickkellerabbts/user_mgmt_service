@@ -1,0 +1,175 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Laufende Deployments nie abbrechen, nur veraltete PR-Builds
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  docker:
+    name: Docker Build & Push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=semver,pattern={{version}}
+            type=ref,event=pr
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to DigitalOcean
+    needs: docker
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DO_HOST: ${{ secrets.DO_HOST }}
+      DO_USER: ${{ secrets.DO_USER }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          DO_SSH_KEY: ${{ secrets.DO_SSH_KEY }}
+          DO_KNOWN_HOSTS: ${{ secrets.DO_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$DO_SSH_KEY" > ~/.ssh/id_deploy)
+          printf '%s\n' "$DO_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host droplet
+            HostName $DO_HOST
+            User $DO_USER
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      # Einfache Anführungszeichen, damit Compose Zeichen wie $ oder # nicht interpretiert
+      - name: Create .env from GitHub Secrets
+        env:
+          APP_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.docker.outputs.digest }}
+          SPRING_DATASOURCE_USERNAME: ${{ secrets.SPRING_DATASOURCE_USERNAME }}
+          SPRING_DATASOURCE_PASSWORD: ${{ secrets.SPRING_DATASOURCE_PASSWORD }}
+          SPRING_JPA_HIBERNATE_DDL_AUTO: update
+          JWT_ISSUER: ${{ secrets.JWT_ISSUER }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          JWT_EXPIRATION_MILLIS: '86400000'
+          CF_DNS_API_TOKEN: ${{ secrets.CF_DNS_API_TOKEN }}
+          ACME_EMAIL: ${{ secrets.ACME_EMAIL }}
+        run: |
+          umask 077
+          for name in APP_IMAGE SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD \
+            SPRING_JPA_HIBERNATE_DDL_AUTO JWT_ISSUER JWT_SECRET JWT_EXPIRATION_MILLIS \
+            CF_DNS_API_TOKEN ACME_EMAIL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name ist leer. Ist das GitHub Secret gesetzt?"
+              exit 1
+            fi
+            printf "%s='%s'\n" "$name" "${!name}" >> .env
+          done
+
+      - name: Copy files to droplet
+        run: |
+          ssh droplet 'bash -se' <<'EOF'
+          mkdir -p ~/user_mgmt_service
+          cd ~/user_mgmt_service
+          # Einmalig: manuell angelegtes Setup sichern, bevor es ersetzt wird
+          if [ -f docker-compose.yaml ]; then
+            mv docker-compose.yaml docker-compose.yaml.bak
+            if [ -f .env ]; then
+              install -m 600 .env .env.bak
+            fi
+          fi
+          EOF
+          scp -p .env docker-compose.yml docker-compose.prod.yml droplet:user_mgmt_service/
+
+      - name: Log in to registry on droplet
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | ssh droplet "docker login $REGISTRY -u '${{ github.actor }}' --password-stdin"
+
+      - name: Deploy with Docker Compose
+        run: |
+          ssh droplet 'bash -se' <<'EOF'
+          cd ~/user_mgmt_service
+          compose="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+          $compose pull
+          if ! $compose up -d --wait --wait-timeout 240 --remove-orphans; then
+            $compose ps -a
+            $compose logs --tail 100 app
+            exit 1
+          fi
+          docker image prune -f
+          EOF
+
+      - name: Log out of registry on droplet
+        if: always()
+        run: ssh droplet "docker logout $REGISTRY"
+
+      # Ohne Token antwortet die API mit 401/403: das zeigt, dass sie öffentlich erreichbar ist
+      - name: Check public access
+        run: |
+          for _ in $(seq 12); do
+            status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DO_HOST/api/users/me" || true)
+            echo "HTTP $status"
+            case "$status" in 401|403) exit 0 ;; esac
+            sleep 5
+          done
+          exit 1

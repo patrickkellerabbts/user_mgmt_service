@@ -1,0 +1,87 @@
+# Ergänzt docker-compose.yml für das Droplet:
+# docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+services:
+  traefik:
+    image: traefik:v3
+    container_name: traefik
+    restart: always
+    environment:
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:?CF_DNS_API_TOKEN fehlt}
+    command:
+      # Docker als Quelle, nur Container mit traefik.enable=true
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=proxy
+
+      # Entrypoints: HTTP leitet automatisch auf HTTPS um
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+
+      # Let's Encrypt per DNS-Challenge über Cloudflare
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:?ACME_EMAIL fehlt}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.le.acme.dnschallenge=true
+      - --certificatesresolvers.le.acme.dnschallenge.provider=cloudflare
+      - --certificatesresolvers.le.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+    networks:
+      - proxy
+
+  db:
+    restart: unless-stopped
+    # Datenbank ist nur im internen Docker-Netz erreichbar, nicht aus dem Internet
+    ports: !reset []
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - db
+
+  app:
+    # Fertiges Image aus der Registry statt Build auf dem Droplet
+    build: !reset null
+    image: ${APP_IMAGE:?APP_IMAGE fehlt}
+    restart: unless-stopped
+    # Nur über Traefik erreichbar
+    ports: !reset []
+    # Nur die Variablen der App, damit sie den Cloudflare-Token nicht bekommt
+    env_file: !reset []
+    environment:
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO}
+      JWT_ISSUER: ${JWT_ISSUER}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRATION_MILLIS: ${JWT_EXPIRATION_MILLIS}
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.app.rule=Host(`usermgmt.da2o.xyz`) && PathPrefix(`/api`)
+      - traefik.http.routers.app.entrypoints=websecure
+      - traefik.http.routers.app.tls.certresolver=le
+      # /api entfernen, bevor die Anfrage an die App geht
+      - traefik.http.routers.app.middlewares=app-strip
+      - traefik.http.middlewares.app-strip.stripprefix.prefixes=/api
+      - traefik.http.services.app.loadbalancer.server.port=8080
+    networks:
+      - proxy
+      - db
+
+networks:
+  proxy:
+    name: proxy
+  db:
+    name: db
+
+volumes:
+  postgres_data:

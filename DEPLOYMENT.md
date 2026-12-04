@@ -1,0 +1,74 @@
+# Deployment: GitHub Secrets einrichten
+
+Bei jedem Push auf `main` baut GitHub Actions ein Docker-Image, verbindet sich per SSH mit unserem DigitalOcean Droplet und startet dort Traefik (HTTPS), App und Datenbank mit Docker Compose. Die Zugangsdaten dafür liegen in GitHub Secrets, weil das Repo öffentlich ist und sie nicht im Code stehen dürfen.
+
+Eintragen unter: **Repo → Settings → Secrets and variables → Actions → New repository secret**
+
+Die Namen müssen genau so geschrieben sein wie hier.
+
+## Übersicht
+
+| Secret | Wert | Wieso |
+|---|---|---|
+| `DO_HOST` | DNS-Name oder IP des Droplets, ohne `http://` und ohne Port | Damit GitHub weiss, auf welchen Server deployt wird |
+| `DO_USER` | `root` | Benutzer für die SSH-Anmeldung |
+| `DO_SSH_KEY` | Privater Deploy-Key, komplett | Damit sich GitHub ohne Passwort auf dem Droplet anmelden kann |
+| `DO_KNOWN_HOSTS` | Host-Key des Droplets | Damit GitHub prüfen kann, dass es wirklich unser Server ist |
+| `SPRING_DATASOURCE_USERNAME` | z. B. `usermgmt` | Datenbank-Benutzer, für Postgres und die App |
+| `SPRING_DATASOURCE_PASSWORD` | Zufälliges Passwort | Datenbank-Passwort, für Postgres und die App |
+| `JWT_ISSUER` | z. B. `user-mgmt-service` | Steht als Aussteller in jedem Login-Token |
+| `JWT_SECRET` | Zufälliger Base64-Wert | Damit signiert die App die Login-Tokens. Wer ihn kennt, kann sich als beliebiger Benutzer ausgeben |
+| `CF_DNS_API_TOKEN` | Cloudflare API-Token mit der Berechtigung *Zone → DNS → Edit* für unsere Domain | Damit beweist Traefik gegenüber Let's Encrypt, dass uns die Domain gehört, und bekommt das HTTPS-Zertifikat |
+| `ACME_EMAIL` | E-Mail-Adresse für Let's Encrypt | Kontaktadresse des Let's-Encrypt-Kontos. Als Secret, weil das Repo öffentlich ist |
+
+`GITHUB_TOKEN` müssen wir nicht anlegen, das stellt GitHub automatisch bereit. Das Droplet lädt damit das Docker-Image herunter.
+
+## SSH-Key erstellen (`DO_SSH_KEY`)
+
+Auf dem Droplet als `root`:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/do_deploy -N "" -C github-actions
+cat ~/.ssh/do_deploy.pub >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+cat ~/.ssh/do_deploy
+```
+
+Die letzte Ausgabe vollständig ins Secret kopieren, mit den Zeilen `-----BEGIN OPENSSH PRIVATE KEY-----` und `-----END OPENSSH PRIVATE KEY-----`.
+
+Danach den privaten Key auf dem Droplet löschen. Der Server braucht nur den öffentlichen Teil in `authorized_keys`:
+
+```bash
+rm ~/.ssh/do_deploy
+```
+
+## Host-Key auslesen (`DO_KNOWN_HOSTS`)
+
+Auf dem Droplet, `<HOST>` durch genau den Wert aus `DO_HOST` ersetzen (DNS-Name oder IP):
+
+```bash
+echo "<HOST> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
+```
+
+Die ganze Zeile ins Secret kopieren. Sie sieht so aus: `<HOST> ssh-ed25519 AAAA...`. Stimmt `<HOST>` nicht mit `DO_HOST` überein, bricht das Deployment mit `Host key verification failed` ab.
+
+## Passwort und JWT-Secret erzeugen
+
+```bash
+openssl rand -hex 24      # SPRING_DATASOURCE_PASSWORD
+openssl rand -base64 48   # JWT_SECRET
+```
+
+`JWT_SECRET` muss gültiges Base64 sein, sonst funktioniert der Login nicht. Also keinen eigenen Text verwenden.
+
+## Gut zu wissen
+
+- **Secrets nie committen oder per Chat verschicken.** GitHub zeigt sie nach dem Speichern nicht mehr an, man kann sie nur überschreiben.
+- **Datenbank-Benutzer und -Passwort nach dem ersten Deployment nicht nur im Secret ändern.** Postgres übernimmt sie nur beim allerersten Start, danach könnte sich die App nicht mehr verbinden.
+- **Neues `JWT_SECRET`:** Alle bestehenden Logins werden ungültig, Benutzer müssen sich neu anmelden.
+- **Neues Droplet oder neue Adresse:** `DO_HOST` und `DO_KNOWN_HOSTS` anpassen. Bei einem neuen Droplet auch den SSH-Key neu einrichten.
+- **Geänderte Secrets** gelten erst ab dem nächsten Deployment. Manuell starten: **Actions → CI/CD → Run workflow** auf `main`.
+
+## Prüfen
+
+Unter **Actions** müssen beide Jobs grün sein. Danach antwortet `https://<HOST>/api/users/me` ohne Login mit `403`. Das ist richtig so und zeigt, dass die App erreichbar ist.
