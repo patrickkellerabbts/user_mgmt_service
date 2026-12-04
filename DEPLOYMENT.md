@@ -1,6 +1,6 @@
 # Deployment: GitHub Secrets einrichten
 
-Bei jedem Push auf `main` baut GitHub Actions ein Docker-Image, verbindet sich per SSH mit unserem DigitalOcean Droplet und startet dort Traefik (HTTPS), App und Datenbank mit Docker Compose. Die Zugangsdaten dafür liegen in GitHub Secrets, weil das Repo öffentlich ist und sie nicht im Code stehen dürfen.
+Bei jedem Push auf `main` baut GitHub Actions die Docker-Images für Backend und Frontend, verbindet sich per SSH mit unserem DigitalOcean Droplet und startet dort Traefik (HTTPS), Frontend, Backend und Datenbank mit Docker Compose. Die Zugangsdaten dafür liegen in GitHub Secrets, weil das Repo öffentlich ist und sie nicht im Code stehen dürfen.
 
 Eintragen unter: **Repo → Settings → Secrets and variables → Actions → New repository secret**
 
@@ -69,6 +69,40 @@ openssl rand -base64 48   # JWT_SECRET
 - **Neues Droplet oder neue Adresse:** `DO_HOST` und `DO_KNOWN_HOSTS` anpassen. Bei einem neuen Droplet auch den SSH-Key neu einrichten.
 - **Geänderte Secrets** gelten erst ab dem nächsten Deployment. Manuell starten: **Actions → CI/CD → Run workflow** auf `main`.
 
+## Frontend
+
+Das Frontend liegt im Repo `auth_portal`. Die Pipeline in diesem Repo holt davon immer den Stand von `main` und deployt ihn zusammen mit dem Backend. Zusätzliche Secrets braucht es dafür nicht.
+
+- **Nur das Frontend geändert?** Ein Push in `auth_portal` löst kein Deployment aus. Danach hier **Actions → CI/CD → Run workflow** auf `main` starten.
+- **Lokal starten:** Beide Repos nebeneinander klonen, hier `.env` anlegen und `docker compose up --build` ausführen. Das Frontend läuft dann auf `http://localhost:3000`.
+
+| Adresse | Ziel |
+|---|---|
+| `https://<HOST>/api/users/...` | Backend |
+| `https://<HOST>/...` (alles andere) | Frontend |
+
+## Benutzer verwalten
+
+Das Script `scripts/users.sh` verwaltet die Benutzer per `docker exec` direkt in der Datenbank. Das Deployment kopiert es aufs Droplet:
+
+```bash
+ssh root@<HOST>
+cd ~/user_mgmt_service
+./users.sh list
+```
+
+| Befehl | Wirkung |
+|---|---|
+| `./users.sh list` | Alle Benutzer mit Rollen anzeigen |
+| `./users.sh create <email> <vorname> <nachname>` | Benutzer anlegen, fragt nach dem Passwort |
+| `./users.sh password <email>` | Neues Passwort setzen |
+| `./users.sh admin <email>` | Admin-Rolle geben (`USER_MODIFY`, `USER_DELETE`) |
+| `./users.sh unadmin <email>` | Admin-Rolle entziehen |
+| `./users.sh delete <email>` | Benutzer löschen, fragt vorher nach |
+| `./users.sh psql` | SQL-Konsole öffnen |
+
+Passwörter nie direkt per SQL setzen: Die App erwartet einen Argon2-Hash. Das Script lässt ihn deshalb vom Backend erzeugen.
+
 ## Prüfen
 
-Unter **Actions** müssen beide Jobs grün sein. Danach antwortet `https://<HOST>/api/users/me` ohne Login mit `403`. Das ist richtig so und zeigt, dass die App erreichbar ist.
+Unter **Actions** müssen alle drei Jobs grün sein. Danach zeigt `https://<HOST>` die Login-Seite, und `https://<HOST>/api/users/me` antwortet ohne Login mit `403`. Das ist richtig so und zeigt, dass das Backend erreichbar ist.

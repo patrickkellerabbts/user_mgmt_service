@@ -67,9 +67,50 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  frontend:
+    name: Frontend Build & Push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      # Das Frontend liegt in einem eigenen, öffentlichen Repo
+      - name: Checkout frontend
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/auth_portal
+          ref: main
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend:latest
+          # Next.js schreibt diese Adresse beim Build fest ins Browser-JavaScript
+          build-args: |
+            NEXT_PUBLIC_API_URL=https://usermgmt.da2o.xyz/api
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
   deploy:
     name: Deploy to DigitalOcean
-    needs: docker
+    needs: [docker, frontend]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,6 +146,7 @@ jobs:
       - name: Create .env from GitHub Secrets
         env:
           APP_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ needs.docker.outputs.digest }}
+          FRONTEND_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend@${{ needs.frontend.outputs.digest }}
           SPRING_DATASOURCE_USERNAME: ${{ secrets.SPRING_DATASOURCE_USERNAME }}
           SPRING_DATASOURCE_PASSWORD: ${{ secrets.SPRING_DATASOURCE_PASSWORD }}
           SPRING_JPA_HIBERNATE_DDL_AUTO: update
@@ -115,7 +157,7 @@ jobs:
           ACME_EMAIL: ${{ secrets.ACME_EMAIL }}
         run: |
           umask 077
-          for name in APP_IMAGE SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD \
+          for name in APP_IMAGE FRONTEND_IMAGE SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD \
             SPRING_JPA_HIBERNATE_DDL_AUTO JWT_ISSUER JWT_SECRET JWT_EXPIRATION_MILLIS \
             CF_DNS_API_TOKEN ACME_EMAIL; do
             if [ -z "${!name}" ]; then
@@ -138,7 +180,7 @@ jobs:
             fi
           fi
           EOF
-          scp -p .env docker-compose.yml docker-compose.prod.yml droplet:user_mgmt_service/
+          scp -p .env docker-compose.yml docker-compose.prod.yml scripts/users.sh droplet:user_mgmt_service/
 
       - name: Log in to registry on droplet
         env:
@@ -153,7 +195,7 @@ jobs:
           $compose pull
           if ! $compose up -d --wait --wait-timeout 240 --remove-orphans; then
             $compose ps -a
-            $compose logs --tail 100 app
+            $compose logs --tail 100 app frontend
             exit 1
           fi
           docker image prune -f
@@ -167,9 +209,12 @@ jobs:
       - name: Check public access
         run: |
           for _ in $(seq 12); do
-            status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DO_HOST/api/users/me" || true)
-            echo "HTTP $status"
-            case "$status" in 401|403) exit 0 ;; esac
+            api=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DO_HOST/api/users/me" || true)
+            web=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DO_HOST/login" || true)
+            echo "Backend: HTTP $api, Frontend: HTTP $web"
+            if [ "$web" = 200 ] && { [ "$api" = 401 ] || [ "$api" = 403 ]; }; then
+              exit 0
+            fi
             sleep 5
           done
           exit 1

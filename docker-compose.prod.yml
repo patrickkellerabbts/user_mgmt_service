@@ -66,7 +66,8 @@ services:
       retries: 30
     labels:
       - traefik.enable=true
-      - traefik.http.routers.app.rule=Host(`usermgmt.da2o.xyz`) && PathPrefix(`/api`)
+      # Nur /api/users: /api/login, /api/logout und /api/me gehören dem Frontend
+      - traefik.http.routers.app.rule=Host(`usermgmt.da2o.xyz`) && PathPrefix(`/api/users`)
       - traefik.http.routers.app.entrypoints=websecure
       - traefik.http.routers.app.tls.certresolver=le
       # /api entfernen, bevor die Anfrage an die App geht
@@ -76,6 +77,28 @@ services:
     networks:
       - proxy
       - db
+
+  frontend:
+    build: !reset null
+    image: ${FRONTEND_IMAGE:?FRONTEND_IMAGE fehlt}
+    restart: unless-stopped
+    # Nur über Traefik erreichbar
+    ports: !reset []
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/login"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    labels:
+      - traefik.enable=true
+      # Alles, was nicht ans Backend geht: Traefik bevorzugt die längere, genauere Regel
+      - traefik.http.routers.frontend.rule=Host(`usermgmt.da2o.xyz`)
+      - traefik.http.routers.frontend.entrypoints=websecure
+      - traefik.http.routers.frontend.tls.certresolver=le
+      - traefik.http.services.frontend.loadbalancer.server.port=3000
+    # Kein Zugriff auf das Datenbank-Netz
+    networks:
+      - proxy
 
 networks:
   proxy:

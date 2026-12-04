@@ -23,3 +23,19 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  frontend:
+    # Lokal muss das Repo auth_portal neben diesem Ordner liegen
+    build:
+      context: ../auth_portal
+      args:
+        # Adresse, unter der der Browser das Backend erreicht
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+    image: auth-portal
+    environment:
+      # Adresse, unter der der Next.js-Server das Backend im Docker-Netz erreicht
+      API_INTERNAL_URL: http://app:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      - app
