@@ -25,21 +25,34 @@ services:
       - --certificatesresolvers.le.acme.dnschallenge=true
       - --certificatesresolvers.le.acme.dnschallenge.provider=cloudflare
       - --certificatesresolvers.le.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53
+
+      # Dashboard nur über Traefik selbst, mit HTTPS und Passwort (kein --api.insecure)
+      - --api.dashboard=true
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./letsencrypt:/letsencrypt
+    labels:
+      - traefik.enable=true
+      # Eigene Subdomain, weil /dashboard und /api schon dem Frontend gehören
+      - traefik.http.routers.dashboard.rule=Host(`traefik.${DOMAIN:?DOMAIN fehlt}`)
+      - traefik.http.routers.dashboard.entrypoints=websecure
+      - traefik.http.routers.dashboard.tls.certresolver=le
+      - traefik.http.routers.dashboard.service=api@internal
+      - traefik.http.routers.dashboard.middlewares=dashboard-auth
+      # Benutzer und bcrypt-Hash im htpasswd-Format
+      - traefik.http.middlewares.dashboard-auth.basicauth.users=${TRAEFIK_DASHBOARD_AUTH:?TRAEFIK_DASHBOARD_AUTH fehlt}
     networks:
       - proxy
 
-  db:
+  postgres:
     restart: unless-stopped
     # Datenbank ist nur im internen Docker-Netz erreichbar, nicht aus dem Internet
     ports: !reset []
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres16_data:/var/lib/postgresql/data
     networks:
       - db
 
@@ -67,7 +80,7 @@ services:
     labels:
       - traefik.enable=true
       # Nur /api/users: /api/login, /api/logout und /api/me gehören dem Frontend
-      - traefik.http.routers.app.rule=Host(`usermgmt.da2o.xyz`) && PathPrefix(`/api/users`)
+      - traefik.http.routers.app.rule=Host(`${DOMAIN:?DOMAIN fehlt}`) && PathPrefix(`/api/users`)
       - traefik.http.routers.app.entrypoints=websecure
       - traefik.http.routers.app.tls.certresolver=le
       # /api entfernen, bevor die Anfrage an die App geht
@@ -92,7 +105,7 @@ services:
     labels:
       - traefik.enable=true
       # Alles, was nicht ans Backend geht: Traefik bevorzugt die längere, genauere Regel
-      - traefik.http.routers.frontend.rule=Host(`usermgmt.da2o.xyz`)
+      - traefik.http.routers.frontend.rule=Host(`${DOMAIN:?DOMAIN fehlt}`)
       - traefik.http.routers.frontend.entrypoints=websecure
       - traefik.http.routers.frontend.tls.certresolver=le
       - traefik.http.services.frontend.loadbalancer.server.port=3000
@@ -107,4 +120,4 @@ networks:
     name: db
 
 volumes:
-  postgres_data:
+  postgres16_data:

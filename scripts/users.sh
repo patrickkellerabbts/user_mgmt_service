@@ -38,7 +38,7 @@ container() {
 # NEW_PASSWORD geht als Umgebungsvariable mit, damit es nicht in der Prozessliste steht.
 sql() {
   local db
-  db=$(container db)
+  db=$(container postgres)
   docker exec -i -e NEW_PASSWORD "$db" sh -c \
     'exec psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh "$@"
 }
@@ -165,7 +165,7 @@ EOF
 
 cmd_psql() {
   local db
-  db=$(container db)
+  db=$(container postgres)
   docker exec -it "$db" sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 }
 

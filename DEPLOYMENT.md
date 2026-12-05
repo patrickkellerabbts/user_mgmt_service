@@ -19,9 +19,28 @@ Die Namen müssen genau so geschrieben sein wie hier.
 | `JWT_ISSUER` | z. B. `user-mgmt-service` | Steht als Aussteller in jedem Login-Token |
 | `JWT_SECRET` | Zufälliger Base64-Wert | Damit signiert die App die Login-Tokens. Wer ihn kennt, kann sich als beliebiger Benutzer ausgeben |
 | `CF_DNS_API_TOKEN` | Cloudflare API-Token mit der Berechtigung *Zone → DNS → Edit* für unsere Domain | Damit beweist Traefik gegenüber Let's Encrypt, dass uns die Domain gehört, und bekommt das HTTPS-Zertifikat |
+| `TRAEFIK_DASHBOARD_AUTH` | Benutzer und bcrypt-Hash im htpasswd-Format | Login für das Traefik-Dashboard |
 | `ACME_EMAIL` | E-Mail-Adresse für Let's Encrypt | Kontaktadresse des Let's-Encrypt-Kontos. Als Secret, weil das Repo öffentlich ist |
 
 `GITHUB_TOKEN` müssen wir nicht anlegen, das stellt GitHub automatisch bereit. Das Droplet lädt damit das Docker-Image herunter.
+
+## Variable `DOMAIN`
+
+Die Domain ist nicht geheim und steht deshalb als **Variable** statt als Secret im Repo: **Settings → Secrets and variables → Actions → Variables → New repository variable**, Name `DOMAIN`, Wert z. B. `usermgmt.da2o.xyz`.
+
+Daraus entstehen die Adresse des Frontends, die Backend-URL im Frontend-Build und die Adresse des Traefik-Dashboards (`traefik.<DOMAIN>`).
+
+## Dashboard-Login erstellen (`TRAEFIK_DASHBOARD_AUTH`)
+
+Auf dem Mac (`htpasswd` ist vorinstalliert), `<passwort>` ersetzen:
+
+```bash
+htpasswd -nbB admin '<passwort>' | gh secret set TRAEFIK_DASHBOARD_AUTH -R patrickkellerabbts/user_mgmt_service
+```
+
+Über die Website: Die Ausgabe von `htpasswd -nbB admin '<passwort>'` komplett als Secret eintragen, sie sieht so aus: `admin:$2y$05$...`
+
+Zusätzlich braucht das Dashboard einen DNS-Eintrag in Cloudflare: A-Record `traefik.<DOMAIN>` auf die IP des Droplets, Proxy-Status **DNS only** (graue Wolke).
 
 ## SSH-Key erstellen (`DO_SSH_KEY`)
 
@@ -80,6 +99,7 @@ Das Frontend liegt im Repo `auth_portal`. Die Pipeline in diesem Repo holt davon
 |---|---|
 | `https://<HOST>/api/users/...` | Backend |
 | `https://<HOST>/...` (alles andere) | Frontend |
+| `https://traefik.<HOST>/dashboard/` | Traefik-Dashboard, mit Login |
 
 ## Benutzer verwalten
 

@@ -19,6 +19,8 @@ concurrency:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # Repository-Variable (Settings → Variables), kein Secret, weil nicht geheim
+  DOMAIN: ${{ vars.DOMAIN }}
 
 jobs:
   docker:
@@ -104,7 +106,7 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend:latest
           # Next.js schreibt diese Adresse beim Build fest ins Browser-JavaScript
           build-args: |
-            NEXT_PUBLIC_API_URL=https://usermgmt.da2o.xyz/api
+            NEXT_PUBLIC_API_URL=https://${{ env.DOMAIN }}/api
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
@@ -155,11 +157,12 @@ jobs:
           JWT_EXPIRATION_MILLIS: '86400000'
           CF_DNS_API_TOKEN: ${{ secrets.CF_DNS_API_TOKEN }}
           ACME_EMAIL: ${{ secrets.ACME_EMAIL }}
+          TRAEFIK_DASHBOARD_AUTH: ${{ secrets.TRAEFIK_DASHBOARD_AUTH }}
         run: |
           umask 077
           for name in APP_IMAGE FRONTEND_IMAGE SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD \
             SPRING_JPA_HIBERNATE_DDL_AUTO JWT_ISSUER JWT_SECRET JWT_EXPIRATION_MILLIS \
-            CF_DNS_API_TOKEN ACME_EMAIL; do
+            CF_DNS_API_TOKEN ACME_EMAIL TRAEFIK_DASHBOARD_AUTH DOMAIN; do
             if [ -z "${!name}" ]; then
               echo "::error::$name ist leer. Ist das GitHub Secret gesetzt?"
               exit 1
@@ -209,8 +212,8 @@ jobs:
       - name: Check public access
         run: |
           for _ in $(seq 12); do
-            api=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DO_HOST/api/users/me" || true)
-            web=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DO_HOST/login" || true)
+            api=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DOMAIN/api/users/me" || true)
+            web=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$DOMAIN/login" || true)
             echo "Backend: HTTP $api, Frontend: HTTP $web"
             if [ "$web" = 200 ] && { [ "$api" = 401 ] || [ "$api" = 403 ]; }; then
               exit 0
